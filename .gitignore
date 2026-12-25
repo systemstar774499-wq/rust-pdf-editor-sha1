@@ -1,0 +1,39 @@
+﻿# Node.js
+node_modules/
+dist/
+
+# Rust
+target/
+src-tauri/target/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Private keys and certificates
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Signing artifacts
+*.sig
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# IDE
+.vscode/
+.idea/
+
+# Windows
+Thumbs.db
+Desktop.ini
+
+# OS
+.DS_Store

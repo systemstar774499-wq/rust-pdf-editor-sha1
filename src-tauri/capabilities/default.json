@@ -1,0 +1,1 @@
+{"identifier":"default","description":"Permissions for the local PDF editor window","windows":["main"],"permissions":["core:default","core:window:allow-destroy","dialog:allow-open","dialog:allow-save"]}
