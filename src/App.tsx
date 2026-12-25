@@ -2,13 +2,16 @@ import { useEffect, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { check as checkForUpdate, type Update } from "@tauri-apps/plugin-updater";
 import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { UpdateDialog, type UpdateViewState } from "./UpdateDialog";
+import { getInstallationBlockReason } from "./updateProtection";
+import type { Language } from "./types";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 type Info = { page_count: number; file_size: number };
-type Language = "en" | "ru" | "uz";
 type CloseTarget = "application" | "document";
 type PrinterInfo = { name: string; status: string; is_default: boolean };
 type PrinterMetrics = { dpi_x: number; dpi_y: number; printable_width: number; printable_height: number; physical_width: number; physical_height: number; offset_x: number; offset_y: number };
@@ -150,6 +153,15 @@ export default function App() {
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
+  const [documentSaveBusy, setDocumentSaveBusy] = useState(false);
+  const [documentCloseBusy, setDocumentCloseBusy] = useState(false);
+  const [updaterOpen, setUpdaterOpen] = useState(false);
+  const [updaterState, setUpdaterState] = useState<UpdateViewState>("checking");
+  const [updaterBusy, setUpdaterBusy] = useState(false);
+  const [updaterError, setUpdaterError] = useState("");
+  const [downloadedBytes, setDownloadedBytes] = useState(0);
+  const [updateContentLength, setUpdateContentLength] = useState<number>();
+  const [updateMetadata, setUpdateMetadata] = useState<{ currentVersion: string; version: string; body?: string; date?: string }>();
   const [closePrompt, setClosePrompt] = useState(false);
   const [closeTarget, setCloseTarget] = useState<CloseTarget>("application");
   const [closeBusy, setCloseBusy] = useState(false);
@@ -201,11 +213,165 @@ export default function App() {
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; page: number }>();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pendingMutationRef = useRef<Promise<void> | null>(null);
+  const saveOperationRef = useRef<Promise<void> | null>(null);
+  const documentClosingRef = useRef(false);
+  const installingUpdateRef = useRef(false);
+  const updateCandidateRef = useRef<Update | null>(null);
+  const updaterBusyRef = useRef(false);
+  const updateDownloadCompleteRef = useRef(false);
+  const saveCurrentDocument = async (targetPath: string | undefined = path) => {
+    if (installingUpdateRef.current) return;
+    if (!targetPath) return;
+    if (saveOperationRef.current) return await saveOperationRef.current;
+
+    setDocumentSaveBusy(true);
+    const operation = invoke("save_pdf", { path: targetPath }).then(() => {
+      if (path === targetPath) {
+        setStatus(t.savedDone);
+        setIsDirty(false);
+      }
+    });
+    saveOperationRef.current = operation;
+    try {
+      await operation;
+    } catch (error) {
+      if (path === targetPath) setStatus(String(error));
+      throw error;
+    } finally {
+      if (saveOperationRef.current === operation) {
+        saveOperationRef.current = null;
+        setDocumentSaveBusy(false);
+      }
+    }
+  };
+  const currentInstallationBlockReason = () => getInstallationBlockReason({
+    dirty: isDirty,
+    mutationPending: Boolean(pendingMutationRef.current),
+    savePending: Boolean(saveOperationRef.current) || documentSaveBusy,
+    documentClosing: documentClosingRef.current || documentCloseBusy,
+    closePromptActive: closePromptRef.current || closePrompt || closeBusy,
+  });
+  const installationBlockReason = currentInstallationBlockReason();
+  const checkUpdates = async (showDialog: boolean) => {
+    if (updaterBusyRef.current) return;
+    if (updateCandidateRef.current && updateDownloadCompleteRef.current && updaterState === "downloaded") {
+      setUpdaterState("downloaded");
+      setUpdaterOpen(true);
+      return;
+    }
+    updaterBusyRef.current = true;
+    setUpdaterBusy(true);
+    setUpdaterError("");
+    if (showDialog) { setUpdaterOpen(true); setUpdaterState("checking"); }
+    try {
+      const configured = await invoke<boolean>("updater_is_configured");
+      if (!configured) {
+        if (showDialog) {
+          setUpdaterError(language === "ru"
+            ? "Автообновление не настроено: в конфигурации приложения отсутствует публичный ключ подписи."
+            : language === "uz"
+              ? "Avtomatik yangilash sozlanmagan: ilova konfiguratsiyasida imzo ochiq kaliti yo‘q."
+              : "Automatic updates are not configured: the app has no updater public signing key.");
+          setUpdaterState("error");
+        }
+        return;
+      }
+      const candidate = await checkForUpdate({ timeout: 20_000 });
+      if (!candidate) {
+        if (showDialog) setUpdaterState("current");
+        return;
+      }
+      if (updateCandidateRef.current) await updateCandidateRef.current.close().catch(() => undefined);
+      updateCandidateRef.current = candidate;
+      updateDownloadCompleteRef.current = false;
+      setUpdateMetadata({ currentVersion: candidate.currentVersion, version: candidate.version, body: candidate.body, date: candidate.date });
+      setDownloadedBytes(0);
+      setUpdateContentLength(undefined);
+      setUpdaterState("available");
+      setUpdaterOpen(true);
+    } catch (error) {
+      if (showDialog) {
+        setUpdaterError(String(error));
+        setUpdaterState("error");
+      }
+    } finally {
+      updaterBusyRef.current = false;
+      setUpdaterBusy(false);
+    }
+  };
+  const downloadUpdate = async () => {
+    const candidate = updateCandidateRef.current;
+    if (!candidate || updaterBusyRef.current) return;
+    updaterBusyRef.current = true;
+    setUpdaterBusy(true);
+    setDownloadedBytes(0);
+    setUpdateContentLength(undefined);
+    setUpdaterError("");
+    setUpdaterState("downloading");
+    try {
+      await candidate.download(event => {
+        if (event.event === "Started") setUpdateContentLength(event.data.contentLength);
+        if (event.event === "Progress") setDownloadedBytes(value => value + event.data.chunkLength);
+      });
+      updateDownloadCompleteRef.current = true;
+      setUpdaterState("downloaded");
+    } catch (error) {
+      updateDownloadCompleteRef.current = false;
+      setUpdaterError(String(error));
+      setUpdaterState("error");
+    } finally {
+      updaterBusyRef.current = false;
+      setUpdaterBusy(false);
+    }
+  };
+  const installUpdate = async () => {
+    const candidate = updateCandidateRef.current;
+    if (!candidate || updaterBusyRef.current) return;
+    if (currentInstallationBlockReason()) return;
+    updaterBusyRef.current = true;
+    setUpdaterBusy(true);
+    setUpdaterError("");
+    try {
+      if (path) {
+        const history = await invoke<{ is_dirty: boolean }>("history_availability", { path });
+        if (history.is_dirty) {
+          setIsDirty(true);
+          return;
+        }
+        setIsDirty(false);
+      }
+      if (currentInstallationBlockReason()) return;
+      installingUpdateRef.current = true;
+      await candidate.install({ restartAfterInstall: true });
+      updateCandidateRef.current = null;
+      updateDownloadCompleteRef.current = false;
+    } catch (error) {
+      setUpdaterError(String(error));
+      setUpdaterState("error");
+    } finally {
+      installingUpdateRef.current = false;
+      updaterBusyRef.current = false;
+      setUpdaterBusy(false);
+    }
+  };
+  const closeUpdaterDialog = () => {
+    setUpdaterOpen(false);
+    if (updaterState !== "downloaded") {
+      const candidate = updateCandidateRef.current;
+      updateCandidateRef.current = null;
+      updateDownloadCompleteRef.current = false;
+      if (candidate) void candidate.close().catch(() => undefined);
+    }
+  };
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void checkUpdates(false); }, 2500);
+    return () => window.clearTimeout(timer);
+  }, []);
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void getCurrentWindow().onCloseRequested(event => {
       if (closePromptRef.current) { event.preventDefault(); return; }
-      if (!isDirty && !pendingMutationRef.current) return;
+      if (!isDirty && !pendingMutationRef.current && !saveOperationRef.current) return;
       event.preventDefault();
       closePromptRef.current = true;
       setCloseTarget("application");
@@ -230,7 +396,9 @@ export default function App() {
     return () => { cancelled = true; };
   }, [printOpen, selectedPrinter, orientation, paper, customWidth, customHeight, color]);
   const openPdf = async (chosen?: string, confirmedClose = false) => {
+    if (installingUpdateRef.current) return;
     try {
+      if (saveOperationRef.current) await saveOperationRef.current;
       const selected = chosen ?? await open({ multiple: false, filters: [{ name: "PDF", extensions: ["pdf"] }] });
       if (typeof selected !== "string") return;
       if (!confirmedClose && path && selected !== path && isDirty) {
@@ -278,6 +446,7 @@ export default function App() {
     setStatus(t.noMatches);
   };
   const mutate = async (command: string, args: Record<string, unknown>) => {
+    if (installingUpdateRef.current) return;
     if (!path) return;
     setBusy(true);
     setIsDirty(true);
@@ -296,6 +465,7 @@ export default function App() {
     finally { if (pendingMutationRef.current === operation) pendingMutationRef.current = null; setBusy(false); }
   };
   const travelHistory = async (direction: "undo" | "redo") => {
+    if (installingUpdateRef.current) return;
     if (!path) return;
     setBusy(true);
     setIsDirty(true);
@@ -323,17 +493,30 @@ export default function App() {
     if (previous) await previous.destroy();
   };
   const closeCurrentDocument = async () => {
+    if (installingUpdateRef.current) return;
     if (!path) return;
+    if (documentClosingRef.current) return;
+    const closingPath = path;
     setPendingOpen(undefined);
     setCloseTarget("document");
-    if (isDirty) {
-      closePromptRef.current = true;
-      setClosePrompt(true);
-    } else {
-      try {
-        await invoke("forget_document_history", { path });
-        await clearDocument();
-      } catch (error) { setStatus(String(error)); }
+    documentClosingRef.current = true;
+    setDocumentCloseBusy(true);
+    try {
+      if (saveOperationRef.current) await saveOperationRef.current;
+      const history = await invoke<{ is_dirty: boolean }>("history_availability", { path: closingPath });
+      setIsDirty(history.is_dirty);
+      if (history.is_dirty) {
+        closePromptRef.current = true;
+        setClosePrompt(true);
+        return;
+      }
+      await invoke("forget_document_history", { path: closingPath });
+      await clearDocument();
+    } catch (error) {
+      setStatus(String(error));
+    } finally {
+      documentClosingRef.current = false;
+      setDocumentCloseBusy(false);
     }
   };
   const closeWithChoice = async (choice: "save" | "discard" | "cancel") => {
@@ -343,7 +526,8 @@ export default function App() {
     setCloseBusy(true);
     try {
       if (pendingMutationRef.current) await pendingMutationRef.current;
-      if (choice === "save") await invoke("save_pdf", { path });
+      if (saveOperationRef.current) await saveOperationRef.current;
+      if (choice === "save") await saveCurrentDocument(path);
       else await invoke("discard_changes", { path });
       setClosePrompt(false);
       const target = closeTarget;
@@ -667,7 +851,7 @@ export default function App() {
   }, [mergeOpen, insertOpen, path, isDirty, language]);
   const onDrop = (event: React.DragEvent) => { event.preventDefault(); const f = event.dataTransfer.files[0]; if (f) void openPdf((f as File & { path?: string }).path); };
   return <main onDragOver={e => e.preventDefault()} onDrop={onDrop}>
-    <header><div className="brand"><span className="mark">P</span> PDF Editor</div><nav><button onClick={() => void openPdf()}>{t.open}</button><div className="pagesMenuHost"><button onClick={() => setPageMenuOpen(value => !value)}>{pt.pagesMenu} ▾</button>{pageMenuOpen && <div className="pagesDropdown"><button onClick={() => { setPageMenuOpen(false); setMergeOpen(true); setMergeRows([]); setMergeError(""); }}>{pt.merge}</button><button disabled={!path} onClick={() => { setPageMenuOpen(false); setInsertOpen(true); void chooseInsertSource(); }}>{pt.addPages}</button><button disabled={!doc} onClick={() => void openOrganizer()}>{pt.organize}</button><button disabled={!path} onClick={() => { setPageMenuOpen(false); void extractCurrentSelection([page]); }}>{pt.extract} ({page})</button><button disabled={!doc} onClick={() => void contextAction("duplicate", page)}>{pt.duplicate} ({page})</button><button disabled={!doc} onClick={() => void openOrganizer()}>{pt.deleteSelected}</button></div>}</div><button disabled={!path || busy} onClick={() => void mutate("rotate_page", { page, degrees: 90 })}>{t.rotate}</button><button disabled={!path || busy || (info?.page_count ?? 0) < 2} onClick={() => void mutate("delete_page", { page })}>{t.delete}</button><button disabled={!canUndo || busy} onClick={() => void travelHistory("undo")}>{t.undo}</button><button disabled={!canRedo || busy} onClick={() => void travelHistory("redo")}>{t.redo}</button><button disabled={!path || busy} onClick={() => void invoke("save_pdf", { path }).then(() => { setStatus(t.savedDone); setIsDirty(false); }).catch(e => setStatus(String(e)))}>{t.save}</button><button disabled={!path || busy} onClick={() => void openPrintDialog()}>{t.print}</button><button disabled={busy} onClick={() => void scan()}>{t.scan}</button><button disabled={!path || busy} onClick={() => void closeCurrentDocument()}>{t.closeDocument}</button></nav><label className="languageLabel">{t.language}<select className="language" value={language} onChange={event => { const next = event.target.value as Language; setLanguage(next); localStorage.setItem("language", next); }}><option value="en">English</option><option value="ru">Русский</option><option value="uz">O‘zbekcha</option></select></label><span className="status">{busy ? "…" : status}</span></header>
+    <header><div className="brand"><span className="mark">P</span> PDF Editor</div><nav><button onClick={() => void openPdf()}>{t.open}</button><div className="pagesMenuHost"><button onClick={() => setPageMenuOpen(value => !value)}>{pt.pagesMenu} ▾</button>{pageMenuOpen && <div className="pagesDropdown"><button onClick={() => { setPageMenuOpen(false); setMergeOpen(true); setMergeRows([]); setMergeError(""); }}>{pt.merge}</button><button disabled={!path} onClick={() => { setPageMenuOpen(false); setInsertOpen(true); void chooseInsertSource(); }}>{pt.addPages}</button><button disabled={!doc} onClick={() => void openOrganizer()}>{pt.organize}</button><button disabled={!path} onClick={() => { setPageMenuOpen(false); void extractCurrentSelection([page]); }}>{pt.extract} ({page})</button><button disabled={!doc} onClick={() => void contextAction("duplicate", page)}>{pt.duplicate} ({page})</button><button disabled={!doc} onClick={() => void openOrganizer()}>{pt.deleteSelected}</button></div>}</div><button disabled={!path || busy} onClick={() => void mutate("rotate_page", { page, degrees: 90 })}>{t.rotate}</button><button disabled={!path || busy || (info?.page_count ?? 0) < 2} onClick={() => void mutate("delete_page", { page })}>{t.delete}</button><button disabled={!canUndo || busy} onClick={() => void travelHistory("undo")}>{t.undo}</button><button disabled={!canRedo || busy} onClick={() => void travelHistory("redo")}>{t.redo}</button><button disabled={!path || busy || documentSaveBusy || documentCloseBusy} onClick={() => void saveCurrentDocument().catch(() => undefined)}>{t.save}</button><button disabled={!path || busy || documentCloseBusy} onClick={() => void openPrintDialog()}>{t.print}</button><button disabled={busy || documentCloseBusy} onClick={() => void scan()}>{t.scan}</button><button disabled={!path || busy || documentSaveBusy || documentCloseBusy} onClick={() => void closeCurrentDocument()}>{t.closeDocument}</button><button disabled={updaterBusy} title={language === "ru" ? "Проверить обновления" : language === "uz" ? "Yangilanishlarni tekshirish" : "Check for updates"} onClick={() => { if (updateCandidateRef.current && updaterState === "downloaded") setUpdaterOpen(true); else void checkUpdates(true); }}>{language === "ru" ? "Обновления" : language === "uz" ? "Yangilash" : "Updates"}</button></nav><label className="languageLabel">{t.language}<select className="language" value={language} onChange={event => { const next = event.target.value as Language; setLanguage(next); localStorage.setItem("language", next); }}><option value="en">English</option><option value="ru">Русский</option><option value="uz">O‘zbekcha</option></select></label><span className="status">{busy ? "…" : status}</span></header>
     <section className="toolbar"><button disabled={!doc || page <= 1} onClick={() => setPage(p => p - 1)}>‹</button><input className="pageInput" type="number" min="1" max={info?.page_count ?? 1} value={page} onChange={e => setPage(Math.min(info?.page_count ?? 1, Math.max(1, Number(e.target.value))))}/><span>/ {info?.page_count ?? 0}</span><button disabled={!doc || page >= (info?.page_count ?? 1)} onClick={() => setPage(p => p + 1)}>›</button><span className="spacer"/><button onClick={() => setZoom(z => Math.max(.25, z - .1))}>−</button><span>{Math.round(zoom * 100)}%</span><button onClick={() => setZoom(z => Math.min(3, z + .1))}>+</button><input className="search" placeholder={t.search} value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => e.key === "Enter" && void search()}/><button onClick={() => void search()}>{t.find}</button></section>
     <div className="workspace"><aside><div className="sideTitle">{t.pages}</div>{doc && Array.from({ length: doc.numPages }, (_, i) => <PageThumbnail doc={doc} number={i + 1} active={page === i + 1} key={`${path}-${i + 1}`} onClick={() => setPage(i + 1)} onContextMenu={event => { event.preventDefault(); setContextMenu({ x: event.clientX, y: event.clientY, page: i + 1 }); }}/>)}</aside><article className="viewer">{doc ? <canvas ref={canvasRef}/> : <div className="welcome"><div className="welcomeIcon">PDF</div><h1>{t.openTitle}</h1><p>{t.intro}</p><button className="primary" onClick={() => void openPdf()}>{t.choose}</button></div>}</article><aside className="properties"><div className="sideTitle">{t.document}</div><p>{path?.split(/[\\/]/).pop() ?? t.noDocument}</p>{info && <p>{(info.file_size / 1024 / 1024).toFixed(2)} MB<br/>{info.page_count} {t.page}</p>}<div className="hint">{t.hint}</div></aside></div>
     <footer><span>{path ? t.local : t.ready}</span><span className="spacer"/><span>{Math.round(zoom * 100)}%</span></footer>
@@ -704,5 +888,6 @@ export default function App() {
       <div className="printFooter"><button onClick={() => { if (!printBusy) { setPrintOpen(false); setPrintError(""); } }} disabled={printBusy}>{t.cancelPrint}</button><button className="primary" onClick={() => void print()} disabled={printBusy || !selectedPrinter}>{printBusy ? (printProgress || "…") : t.printNow}</button></div>
     </section></div>}
     {closePrompt && <div className="modalBackdrop"><section className="closeDialog" role="dialog" aria-modal="true"><h2>{t.closeTitle}</h2><p>{t.closeMessage}</p><div className="dialogActions"><button className="primary" onClick={() => void closeWithChoice("save")} disabled={closeBusy}>{t.closeSave}</button><button onClick={() => void closeWithChoice("discard")} disabled={closeBusy}>{t.closeDiscard}</button><button onClick={() => void closeWithChoice("cancel")} disabled={closeBusy}>{t.closeCancel}</button></div></section></div>}
+    {updaterOpen && <UpdateDialog language={language} state={updaterState} currentVersion={updateMetadata?.currentVersion} newVersion={updateMetadata?.version} notes={updateMetadata?.body} releasedAt={updateMetadata?.date} downloadedBytes={downloadedBytes} contentLength={updateContentLength} error={updaterError} installationBlockReason={installationBlockReason} busy={updaterBusy} onDownload={() => void downloadUpdate()} onInstall={() => void installUpdate()} onCheckAgain={() => void checkUpdates(true)} onLater={closeUpdaterDialog}/>}
   </main>;
 }

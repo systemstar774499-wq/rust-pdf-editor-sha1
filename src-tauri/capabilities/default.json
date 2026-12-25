@@ -1,1 +1,1 @@
-{"identifier":"default","description":"Permissions for the local PDF editor window","windows":["main"],"permissions":["core:default","core:window:allow-destroy","dialog:allow-open","dialog:allow-save"]}
+{"identifier":"default","description":"Permissions for the local PDF editor window","windows":["main"],"permissions":["core:default","core:window:allow-destroy","dialog:allow-open","dialog:allow-save","updater:allow-check","updater:allow-download","updater:allow-install"]}

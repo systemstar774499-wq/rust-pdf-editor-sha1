@@ -1,13 +1,13 @@
 # Implementation audit
 
-Audit date: 2026-12-24. Scope: source in this repository and checks executed in this workspace. `DONE` is reserved for features that are both implemented and verified. The application has not yet been manually exercised against a broad corpus of real PDFs or physical printer/scanner hardware.
+Audit date: 2026-12-25. Scope: source in this repository and checks executed in this workspace. `DONE` is reserved for features that are both implemented and verified. The application has not yet been manually exercised against a broad corpus of real PDFs or physical printer/scanner hardware.
 
 ## Existing architecture
 
 ```text
 React + TypeScript (src/App.tsx)
   ├─ pdf.js: PDF page rendering, thumbnails, text search
-  └─ Tauri JS API: dialog and invoke commands
+  └─ Tauri JS API: dialog, invoke commands and official updater client
        └─ Tauri 2 Rust command layer (src-tauri/src/commands.rs)
             ├─ lopdf document/page mutations
             ├─ Windows Print Spooler/GDI print backend and WIA scan dialog
@@ -48,19 +48,20 @@ The viewer uses pdf.js, not PDFium. `pdfium-render` is optional, disabled by def
 | L-02 | Themes, keyboard shortcuts, drag/drop | NOT IMPLEMENTED | No themes/shortcut map. Drop handler depends on a `File.path` property that WebView2 does not guarantee. | Use Tauri native drag/drop events, add theme and keyboard shortcuts, test Windows WebView2. |
 | R-01 | Large-file/memory behavior | PARTIAL | Main page and nearby thumbnails render on demand. Rust `lopdf::Document::load` loads document structures; files over 2 GB are rejected. | Benchmark 500 MB PDFs, bound history disk use, stream/worker structural work and profile malformed inputs. |
 | R-02 | Corrupt/encrypted PDF handling | PARTIAL | Errors are surfaced from lopdf/pdf.js. | Fuzzing, recovery behavior, encrypted-file handling and systematic malformed corpus tests. |
-| R-03 | Local-only/privacy/security | PARTIAL | Commands operate on local paths; no network service or telemetry. Unsafe Windows FFI is isolated and documented. | Narrow the Tauri asset protocol scope (currently `**`), validate command paths, harden WIA subprocess/output handling and review temp-file permissions. |
+| R-03 | Local-only/privacy/security | PARTIAL | PDF commands operate on local paths; the updater contacts only the configured HTTPS GitHub Releases endpoint and no telemetry is added. Tauri verifies update signatures against the configured public key. Unsafe Windows FFI is isolated and documented. | Narrow the Tauri asset protocol scope (currently `**`), validate command paths, harden WIA subprocess/output handling and review temp-file permissions. Configure and test signing keys/secrets and review temp-file permissions. |
 | R-04 | SQLite history/preferences | NOT IMPLEMENTED | Language is stored in localStorage; undo state is transient files. | Add SQLite migrations, recent files, settings and durable operation/recovery metadata. |
-| B-01 | Windows installer | NOT VERIFIED | Tauri config declares NSIS and MSI targets and includes icon assets. | Build/sign/test actual x64 installers on clean Windows 10/11; verify offline runtimes, upgrades and uninstall. |
-| Q-01 | Automated tests | PARTIAL | Five Rust tests cover atomic replacement/backup, page rotate/delete with reopen, undo/redo/savepoint state and print range parsing. Frontend production build passes. | Add integration fixtures, malformed/encrypted/large cases, forms, printer/scanner manual checks and Windows CI. |
+| B-01 | Windows installer | PARTIAL | `npm run tauri build` produced x64 NSIS and MSI installers. Local artifacts are not updater-signed because no private signing key is configured. | Install/test on clean Windows 10/11; verify offline runtimes, upgrades and uninstall; configure signing and test the release artifacts. |
+| U-01 | Automatic updates | PARTIAL | Official Tauri updater plugin, quiet startup check and manual check are implemented. A blank public key prevents network checking; signed-version verification is required and downgrades are disabled. Installation requires explicit confirmation and is blocked by dirty state, an active save/mutation, or document close; Rust history is checked again before install. Eight updater-guard unit tests cover clean, dirty, saving, mutation, close and cancel states. GitHub Actions builds updater artifacts and stages the updater JSON/signatures in a draft. | Add the owner's real public key and private key/password Actions secrets, publish the first signed release manually, then verify a real signed update, invalid signature, offline/error behavior and restart. Existing 0.1.0 installs need a manual bootstrap install. |
+| Q-01 | Automated tests | PARTIAL | Six Rust tests cover atomic replacement/backup, page rotate/delete with reopen, undo/redo/savepoint state, print range parsing and page merge/insert/extract/reorder operations. Frontend production build passes. | Add malformed/encrypted/large cases, forms, updater signing/install integration, printer/scanner manual checks and Windows CI. |
 
-## Stage 1 results in this workspace
+## Latest automated validation in this workspace
 
-- `npm run build`: passed.
-- `cargo test --manifest-path src-tauri/Cargo.toml`: passed (5 Rust tests).
-- `npm run build`: passed.
-- `npm run tauri build -- --target x86_64-pc-windows-msvc`: Release x64 executable built; NSIS bundling was blocked by DNS/network failure while Tauri tried to download NSIS.
-- Manual GUI close-dialog scenarios and printer/scanner hardware: not verified here. The current environment has no Windows Print Spooler service.
-- Remaining stage-1 gaps include manual close flow, real-world PDF corpus validation, merge/split, and selectable text.
+- `npm ci` and `npm run build`: passed.
+- `node --experimental-strip-types --test tests/updateProtection.test.mjs`: passed (8 updater-install guard cases).
+- `cargo check --locked --manifest-path src-tauri/Cargo.toml`, `cargo test --locked --manifest-path src-tauri/Cargo.toml --no-fail-fast` (6 passed), and `cargo fmt --check --manifest-path src-tauri/Cargo.toml`: passed.
+- `npm run tauri build`: produced the Release x64 executable and NSIS/MSI installers. This build did not create updater signatures because the public/private signing setup is intentionally not configured.
+- Signed release and live update scenarios remain unverified until the project owner configures the public key and GitHub secrets and publishes a release. Manual GUI close-dialog behavior and printer/scanner hardware remain unverified here.
+- Remaining editor gaps include manual close-flow checks, real-world PDF corpus validation, split-by-range, selectable text, OCR and unimplemented form/annotation/image tools.
 
 ## Primary technical risks
 

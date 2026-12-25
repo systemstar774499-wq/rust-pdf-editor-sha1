@@ -9,7 +9,9 @@ pub fn run() {
         .manage(commands::HistoryState::default())
         .manage(printing::PrintingState::default())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            commands::updater_is_configured,
             commands::inspect_pdf,
             commands::rotate_page,
             commands::delete_page,
