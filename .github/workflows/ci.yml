@@ -1,0 +1,56 @@
+name: Windows CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-pdf-editor-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install stable Rust with rustfmt
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Check Rust code
+        run: cargo check --locked
+        working-directory: src-tauri
+
+      - name: Run Rust tests
+        run: cargo test --locked
+        working-directory: src-tauri
+
+      - name: Test updater installation guards
+        run: node --experimental-strip-types --test tests/updateProtection.test.mjs
+
+      - name: Check Rust formatting
+        run: cargo fmt --check
+        working-directory: src-tauri
