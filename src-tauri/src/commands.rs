@@ -221,6 +221,18 @@ pub struct HistoryAvailability {
 pub fn inspect_pdf(path: String) -> Result<document::PdfInfo, String> {
     document::info(&path).map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub fn updater_is_configured(app: tauri::AppHandle) -> bool {
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|config| config.get("pubkey"))
+        .and_then(|key| key.as_str())
+        .is_some_and(|key| !key.trim().is_empty())
+}
+
 #[tauri::command]
 pub fn rotate_page(
     state: State<'_, HistoryState>,

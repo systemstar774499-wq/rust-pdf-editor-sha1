@@ -40,6 +40,6 @@ Acceptance: published test corpus has measured load/render/save times and memory
 
 ## Stage 7 — Testing and Windows installer
 
-Expand integration, regression, fuzz and recovery tests. Build NSIS/MSI x64 packages on clean Windows 10/11 machines, verify WebView2/PDFium/OCR runtime handling, upgrades, uninstall and offline operation. Review dependency licenses and security configuration.
+Expand integration, regression, fuzz and recovery tests. Build NSIS/MSI x64 packages on clean Windows 10/11 machines, verify WebView2/PDFium/OCR runtime handling, upgrades, uninstall and offline operation. Review dependency licenses and security configuration. The app now has a signed Tauri updater flow and a tag-triggered draft-release workflow; add the real public key and GitHub signing secrets, then manually publish and validate the first updater-enabled release. Existing 0.1.0 installations require manual installation of that bootstrap release.
 
-Acceptance: reproducible release build and installer smoke test on both supported Windows versions, with documented checksums/versioning and no unresolved critical defects.
+Acceptance: reproducible release build and installer smoke test on both supported Windows versions, with documented checksums/versioning and no unresolved critical defects. Verify a real signed update, signature rejection, offline failure handling and restart before marking the updater complete.

@@ -1,0 +1,107 @@
+name: Windows signed release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rust-pdf-editor-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Verify release version and signing setup
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw 'TAURI_SIGNING_PRIVATE_KEY GitHub Secret is not configured.'
+          }
+          $config = Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          if ([string]::IsNullOrWhiteSpace($config.plugins.updater.pubkey)) {
+            throw 'Set the real Tauri updater public key in src-tauri/tauri.conf.json before releasing.'
+          }
+          if (-not $config.plugins.updater.requireSignedVersion) {
+            throw 'The updater requireSignedVersion policy must remain enabled.'
+          }
+          if ($config.plugins.updater.allowDowngrades) {
+            throw 'Updater downgrades must remain disabled.'
+          }
+          if ($config.plugins.updater.endpoints.Count -eq 0 -or @($config.plugins.updater.endpoints | Where-Object { $_ -notmatch '^https://' }).Count -gt 0) {
+            throw 'Every updater endpoint must use HTTPS.'
+          }
+          $releaseConfig = Get-Content -LiteralPath 'src-tauri/tauri.release.conf.json' -Raw | ConvertFrom-Json
+          if (-not $releaseConfig.bundle.createUpdaterArtifacts) {
+            throw 'The release config must create signed Tauri updater artifacts.'
+          }
+          $tag = $env:GITHUB_REF_NAME
+          $expectedTag = "v$($config.version)"
+          if ($tag -ne $expectedTag) {
+            throw "Tag $tag does not match the configured app version $expectedTag."
+          }
+          $package = Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json
+          if ($package.version -ne $config.version) {
+            throw 'package.json version does not match tauri.conf.json.'
+          }
+          $cargoText = Get-Content -LiteralPath 'src-tauri/Cargo.toml' -Raw
+          if ($cargoText -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw 'Could not read the Rust package version.'
+          }
+          if ($Matches[1] -ne $config.version) {
+            throw 'Cargo.toml version does not match tauri.conf.json.'
+          }
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Test updater installation guards
+        run: node --experimental-strip-types --test tests/updateProtection.test.mjs
+
+      - name: Check Rust code
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Run Rust tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --no-fail-fast
+
+      - name: Build, sign and stage GitHub Release assets
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Rust PDF Editor ${{ github.ref_name }}
+          generateReleaseNotes: true
+          releaseDraft: true
+          prerelease: false
+          args: --config src-tauri/tauri.release.conf.json
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          uploadUpdaterSignatures: true
+          uploadPlainBinary: false

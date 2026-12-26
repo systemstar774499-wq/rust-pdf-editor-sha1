@@ -1,1 +1,49 @@
-{"$schema":"https://schema.tauri.app/config/2","productName":"Rust PDF Editor","version":"0.1.0","identifier":"com.local.rust-pdf-editor","build":{"beforeDevCommand":"npm run dev","devUrl":"http://localhost:1420","beforeBuildCommand":"npm run build","frontendDist":"../dist"},"app":{"windows":[{"title":"Rust PDF Editor","width":1280,"height":840,"minWidth":900,"minHeight":600}],"security":{"csp":"default-src 'self'; img-src 'self' asset: blob: data:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src ipc: http://ipc.localhost","assetProtocol":{"enable":true,"scope":["**"]}}},"bundle":{"active":true,"targets":["nsis","msi"]}}
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Rust PDF Editor",
+  "version": "0.1.0",
+  "identifier": "com.local.rust-pdf-editor",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Rust PDF Editor",
+        "width": 1280,
+        "height": 840,
+        "minWidth": 900,
+        "minHeight": 600
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: blob: data:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src ipc: http://ipc.localhost",
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["**"]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": false,
+    "targets": ["nsis", "msi"],
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM3NTBGREU5OUM2MzFDNzcK\nUldSM0hHT2M2ZjFsemZHTVdQd1lFczFoSzRwSHBLVU1GL0s5OSt1L2pKRGZzNGlWRm92VEcK",
+      "endpoints": [
+        "https://github.com/systemstar774499-wq/rust-pdf-editor-sha1/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "allowDowngrades": false
+    }
+  }
+}
